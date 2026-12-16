@@ -433,6 +433,7 @@ async function connectOBD(silent = false) {
         console.log("ELM327 init complete");
 
         await detectFuelRateSupport();
+        await syncFuelLevel();
 
         updateOBDStatus(true);
         startOBDPolling();
@@ -456,6 +457,17 @@ async function detectFuelRateSupport() {
         console.log("PID 5E not supported — falling back to MAF");
         useDirectFuelRate = false;
     }
+}
+
+async function syncFuelLevel() {
+    const response = await queryPID('2F');
+    const level = decodeFuelLevel(response);
+    if (level === null) {
+        console.log("Fuel level sync failed");
+        return null;
+    }
+    console.log("Synced fuel level");
+    return level;
 }
 
 async function disconnectOBD() {
@@ -588,6 +600,14 @@ function decodeFuelRate(response) {
     const bb = parseInt(response.substring(6, 8), 16);
     if (isNaN(aa) || isNaN(bb)) return null;
     return (aa * 256 + bb) / 20; // L/hour
+}
+
+function decodeFuelLevel(response) {
+    // PID 2F: fuel tank level → AA * 100 / 255 %
+    if (!response || response.length < 6) return null;
+    const aa = parseInt(response.substring(4, 6), 16);
+    if (isNaN(aa)) return null;
+    return aa * 100 / 255; // %
 }
 
 // ---- Polling loop ----
@@ -1503,72 +1523,26 @@ async function formatTime(i) {
 ////////////////////////
 // Fuel Panel
 ////////////////////////
-const refuelBtn = document.getElementById("refuel-btn");
-const refuelPanel = document.getElementById("refuel-panel");
-const icon = document.querySelector("#refuel-btn i");
+const syncBtn = document.getElementById("sync-btn");
 
-refuelBtn.addEventListener("click", () => {
-    refuelPanel.classList.toggle("invisible");
-    
-    updateIcon();
-});
-
-function updateIcon() {
-    if (!icon) return;
-    if (refuelPanel.classList.contains("invisible")) {
-        icon.classList.remove("fa-chevron-up");
-        icon.classList.add("fa-fill-drip");
-    } else {
-        icon.classList.remove("fa-fill-drip");
-        icon.classList.add("fa-chevron-up");
+syncBtn.addEventListener("click", async () => {
+    syncBtn.disabled = true;   
+    try {
+        await updateFuelDisplay();
+    } finally {
+        syncBtn.disabled = false;
     }
-}
-
-const refuelInput = document.getElementById("refuel-input");
-    refuelInput.style.backgroundColor = "var(--bg-panel)";
-    refuelInput.style.color = "var(--text-main)";
-const confirmRefuelBtn = document.getElementById("confirm-refuel-btn");
-const fillTankBtn = document.getElementById("fill-tank-btn");
-
-confirmRefuelBtn.addEventListener("click", async () => {
-    const money = Number(refuelInput.value);
-    if (!money || money <= 0){
-        alert("Please enter a valid amount");
-        return;
-    };
-
-    const fuelPrice =  Number((await Preferences.get({ key: "fuelPrice" })).value);
-    if (!fuelPrice) {
-        alert("Fuel price not set");
-        return;
-    }
-
-    const litresToAdd = money / (fuelPrice/100);
-
-    addFuel(litresToAdd);
-
-    refuelInput.value = "";
-    refuelPanel.classList.add("invisible");
-    updateIcon();
-});
-
-fillTankBtn.addEventListener("click", async () => {
-    Preferences.set({ key: "fuelRemaining", value: "44" });
-    updateFuelDisplay();
-    refuelPanel.classList.add("invisible");
-    updateIcon();
 });
 
 async function updateFuelDisplay() {
-    let currentFuel = Number((await Preferences.get({ key: "fuelRemaining" })).value) ?? 44;
+    let percent = await syncFuelLevel();
+    if (percent === null) percent = 50;
 
-    Preferences.set({ key: "fuelRemaining", value: currentFuel.toString() });
-
-    const percent = (currentFuel / 44) * 100;
+    const litres = percent / 100 * 44;
+    await Preferences.set({ key: "fuelRemaining", value: litres.toFixed(1) });
 
     const fuelBar = document.getElementById("fuel-estimation-value");
-
-    fuelBar.style.width = percent + "%";
+    fuelBar.style.width = Math.min(percent, 100) + "%";
 
     // Low fuel warnings
     if (percent <= 25) {
@@ -1579,28 +1553,6 @@ async function updateFuelDisplay() {
         fuelBar.className = "";
     }
 }
-
-async function updateFuelRemaining(fuelUsed) {
-    let currentFuel = Math.max(0, Number((await Preferences.get({ key: "fuelRemaining" })).value) - fuelUsed);
-    Preferences.set({ key: "fuelRemaining", value: currentFuel.toString() });
-    updateFuelDisplay();
-}
-
-async function addFuel(amount) {
-    let currentFuel = Number((await Preferences.get({ key: "fuelRemaining" })).value) || 0;
-
-    let newFuel = Math.min(44, currentFuel + amount);
-
-    Preferences.set({ key: "fuelRemaining", value: newFuel.toString() });
-    updateFuelDisplay();
-}
-
-//function addFuel(amount) {
-    //currentFuel = Math.max(0, currentFuel - amount);
-    //localStorage.setItem("fuelRemaining", currentFuel);
-    //updateFuelDisplay();
-//}
-
 //////////////////////// Trips Page ////////////////////////
 function smoothSamples(samples, windowSize = 8) {
     return samples.map((_, i) => {
