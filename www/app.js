@@ -27,9 +27,6 @@ let liveDrive = null;
 let timeInterval = null;
 
 async function init() {
-    const baselineMPG = (await Preferences.get({ key: 'baselineMPG' })).value;
-    LITRES_PER_100KM = 282.481 / (Number(baselineMPG) || 53);
-
     const savedTheme = (await Preferences.get({ key: 'theme' })).value
     const isDark = savedTheme === "dark";
     if (isDark) document.body.classList.add("dark");
@@ -44,17 +41,13 @@ async function init() {
     
     if (savedFuelType === "B7") {
         // Diesel adjustments
-        IDLE_LITRES_PER_HOUR = 0.5;
         OBD_AFR = 14.5;
         OBD_FUEL_DENSITY = 840;
     } else {
         // Petrol defaults
-        IDLE_LITRES_PER_HOUR = 0.8;
         OBD_AFR = 14.1;
         OBD_FUEL_DENSITY = 750;
     }
-
-    //connectOBD(true);
 }
 
 ////////////////////////
@@ -63,35 +56,12 @@ async function init() {
 
 
 // -------------------- Tunable constants --------------------
-let LITRES_PER_100KM = 5.3; // calibrated to your car's real-world MPG (will be overridden by saved value if set)
 let OBD_AFR = 14.1; // Air-Fuel Ratio (14.7:1 for petrol, ~14.5:1 for diesel)
 let OBD_FUEL_DENSITY = 750; // g/L (typical for petrol, ~840 for diesel)
-// Idle consumption
-let IDLE_LITRES_PER_HOUR = 0.8; // realistic range: 0.5–1.0
 
 // Calibrate MPG output to your car
 const MPG_CALIBRATION = 1;
 const DEFAULT_FUEL_PRICE = 135; // pence per litre (used if API price unavailable)
-
-// --- Tuning knobs (adjust later if needed) ---
-const SPEED_SMOOTH_WINDOW = 10;      // last N GPS samples used for smoothing accel
-const STEADY_CRUISE_MULT = 0.84;     // 0.78–0.90 (lower = more efficient cruising)
-const OPTIMAL_SPEED_KPH = 85;        // ~53 mph sweet spot
-const SPEED_EFF_STRENGTH = 0.15;     // higher = bigger penalty away from optimal
-const COASTING_REDUCTION = 0.70;     // 0.6–0.85 (closer to 1 = less “free” coasting)
-const GENTLE_FLOW_MULT = 0.92;
-const DOWNHILL_PAYBACK_MULT = 0.55;
-
-
-// --- NEW: allow very low fuel during light-load cruise / downhill-overrun-like moments ---
-const MIN_L_PER_100KM_CRUISE = 2.3;   // stable high-speed cruise can be very low
-const MIN_L_PER_100KM_OVERRUN = 0.8;  // near-fuel-cut-ish on overrun/downhill
-
-// --- NEW: stability detection tuning ---
-const STABLE_SPEED_STD_KPH = 0.8;     // lower = stricter “stable speed”
-const STABLE_ACCEL_KPHPS = 0.08;      // kph/s
-const LIGHTLOAD_MIN_SPEED_KPH = 55;   // only treat as light-load when above this speed
-const OVERRUN_MIN_SPEED_KPH = 35;     // only treat as overrun-like when above this speed
 
 
 function startDrive() {
@@ -99,20 +69,17 @@ function startDrive() {
 
     liveDrive = {
         startTime: now,
-        lastSpeedKph: 0,
-        recentSpeeds: [],
+        lastSpeedKph: 0,      // still needed: OBD fuel-cut check uses it
         altitudeSamples: [],
         lastGpsTime: null,
-        prevSmoothSpeedKph: null,
         activeSeconds: 0,
         distanceKm: 0,
-        downhillCreditKm: 0,
-        fuelUsedLitres: 0
+        fuelUsedLitres: 0,
+        obdDisconnects: 0
     };
 
     lastOBDTime = now;
     startActiveTimer();
-    if (!obdConnected) connectOBD(true);
 }
 
 function startActiveTimer() {
@@ -123,12 +90,6 @@ function startActiveTimer() {
         if (appState.paused) return;
 
         liveDrive.activeSeconds += 1;
-
-        // IDLE FUEL (time-based)
-        if (!obdConnected && liveDrive.lastSpeedKph < 3) {
-            const deltaHours = 1 / 3600;
-            liveDrive.fuelUsedLitres += IDLE_LITRES_PER_HOUR * deltaHours;
-        }
     }, 1000);
 }
 
@@ -182,6 +143,7 @@ async function stopDrive() {
         fuelUsedLitres: liveDrive.fuelUsedLitres.toFixed(3),
         fuelCost: Number.isFinite(fuelCost) ? fuelCost : 0,
         estimatedMPG: calculateMPG(liveDrive.distanceKm, liveDrive.fuelUsedLitres).toFixed(1),
+        obdDisconnects: liveDrive.obdDisconnects,
         altitudeSamples: liveDrive.altitudeSamples
     };
 
@@ -252,7 +214,8 @@ function handlePositionUpdate(position) {
     if (appState.paused) return;
 
     const speedMps = position.coords.speed;
-    if (speedMps === null) return;
+    // iOS reports -1 when speed is invalid
+    if (speedMps === null || speedMps < 0) return;
 
     const speedKph = speedMps * 3.6;
     liveDrive.lastSpeedKph = speedKph;
@@ -262,22 +225,20 @@ function handlePositionUpdate(position) {
         liveDrive.altitudeSamples.push(Math.round(alt));
     }
 
-    // Store recent speeds for smoothing / stability
-    liveDrive.recentSpeeds.push(speedKph);
-    if (liveDrive.recentSpeeds.length > 60) liveDrive.recentSpeeds.shift();
-
     const now = position.timestamp;
 
     if (!liveDrive.lastGpsTime) {
         liveDrive.lastGpsTime = now;
-        liveDrive.prevSmoothSpeedKph = getSmoothedSpeedKph();
         return;
     }
 
     const deltaSeconds = (now - liveDrive.lastGpsTime) / 1000;
     liveDrive.lastGpsTime = now;
 
-    updateLiveFromSpeed(speedKph, deltaSeconds);
+    // Distance still comes from GPS (fuel comes from OBD)
+    if (deltaSeconds > 0 && speedKph >= 2) {
+        updateDistance(speedKph, deltaSeconds);
+    }
 
     // Debug UI
     const dbgTime = document.getElementById("dbg-time");
@@ -321,7 +282,11 @@ function getBLE() {
 
 async function connectOBD(silent = false) {
     const BLE = getBLE();
-    if (!BLE) { console.warn("BLE plugin not available"); return; }
+    if (!BLE) {
+        console.warn("BLE plugin not available");
+        if (!silent) alert("Bluetooth is not available on this device.");
+        return;
+    }
 
     try {
         await BLE.initialize();
@@ -354,13 +319,7 @@ async function connectOBD(silent = false) {
                 await BLE.connect({ 
                     deviceId: savedId, 
                     timeout: 5000,
-                    onDisconnected: () => {
-                        console.warn("OBD disconnected unexpectedly");
-                        obdConnected = false;
-                        bleDeviceId = null;
-                        stopOBDPolling();
-                        updateOBDStatus(false);
-                    }
+                    onDisconnected: handleOBDDisconnect
                 });
                 await BLE.discoverServices({ deviceId: savedId });
                 await delay(500);
@@ -382,13 +341,7 @@ async function connectOBD(silent = false) {
             console.log("OBD device found:", result.name, deviceId);
             await BLE.connect({ 
                 deviceId,
-                onDisconnected: () => {
-                    console.warn("OBD disconnected unexpectedly");
-                    obdConnected = false;
-                    bleDeviceId = null;
-                    stopOBDPolling();
-                    updateOBDStatus(false);
-                }
+                onDisconnected: handleOBDDisconnect
             });
             await BLE.discoverServices({ deviceId });
             await delay(500);
@@ -473,9 +426,46 @@ async function syncFuelLevel() {
     return level;
 }
 
+let manualDisconnect = false;
+let reconnecting = false;
+
+function handleOBDDisconnect() {
+    obdConnected = false;
+    bleDeviceId = null;
+    stopOBDPolling();
+    updateOBDStatus(false);
+
+    if (manualDisconnect) return; // we asked for this (stop button / OBD button)
+
+    console.warn("OBD disconnected unexpectedly");
+    if (liveDrive) {
+        liveDrive.obdDisconnects++;
+        tryReconnectOBD();
+    }
+}
+
+async function tryReconnectOBD(attempts = 5) {
+    if (reconnecting) return;
+    reconnecting = true;
+    try {
+        for (let i = 0; i < attempts && liveDrive && !obdConnected; i++) {
+            await delay(3000);
+            if (!liveDrive || obdConnected) break;
+            console.log(`OBD reconnect attempt ${i + 1}/${attempts}`);
+            await connectOBD(true);
+        }
+        if (liveDrive && !obdConnected) {
+            alert("OBD connection lost - fuel is not being recorded. Reconnect using the OBD button.");
+        }
+    } finally {
+        reconnecting = false;
+    }
+}
+
 async function disconnectOBD() {
     const BLE = getBLE();
     if (!BLE || !bleDeviceId) return;
+    manualDisconnect = true;
 
     clearInterval(obdPollInterval);
     obdPollInterval = null;
@@ -502,6 +492,7 @@ async function disconnectOBD() {
     bleDeviceId = null;
     obdConnected = false;
     updateOBDStatus(false);
+    manualDisconnect = false;
     console.log("OBD disconnected");
 }
 
@@ -653,6 +644,11 @@ let lastKnownFuelFlowLPerS = null;
 
 async function pollOBD() {
     if (!obdConnected || !liveDrive) return;
+    if (appState.paused) {
+        // Don't count fuel while paused, and don't let the pause look like a dropout
+        lastOBDTime = Date.now();
+        return;
+    }
     if (obdPolling) return;
     obdPolling = true;
 
@@ -683,7 +679,9 @@ async function pollOBD() {
         const throttleByte = throttleRaw?.startsWith('4111') ? parseInt(throttleRaw.substring(4, 6), 16) : NaN;
         const throttlePct = isNaN(throttleByte) ? null : throttleByte / 2.55;
         lastThrottlePct = throttlePct;
-        if (throttlePct !== null && throttlePct <= 15 && liveDrive.lastSpeedKph > 30) {
+        // Only guess fuel cut in MAF mode - PID 5E is the ECU's own fuel rate
+        // and already reads ~0 during fuel cut
+        if (!useDirectFuelRate && throttlePct !== null && throttlePct <= 15 && liveDrive.lastSpeedKph > 30) {
             fuelFlowLPerS = 0;
             fuelCutActive = true;
             console.log("Fuel cut detected — zeroing fuel flow");
@@ -719,264 +717,6 @@ function updateOBDStatus(connected) {
         dot.classList.toggle("connected", connected);
     }
 }
-
-/////////////////////////////////////////
-/////////////////////////////////////////
-/////////////////////////////////////////
-
-// NEW: speed standard deviation over a short window (stability detector)
-function getSpeedStdKph(window = 10) {
-    if (!liveDrive || liveDrive.recentSpeeds.length < 2) return 999;
-
-    const n = Math.min(window, liveDrive.recentSpeeds.length);
-    const xs = liveDrive.recentSpeeds.slice(-n);
-
-    const mean = xs.reduce((a, b) => a + b, 0) / n;
-    const variance = xs.reduce((acc, x) => acc + (x - mean) * (x - mean), 0) / n;
-
-    return Math.sqrt(variance);
-}
-
-// NEW: recent average speed over a SHORT window (so “urban” doesn’t get diluted by older data)
-function getRecentAverageSpeedShort(window = 12) {
-    if (!liveDrive || liveDrive.recentSpeeds.length === 0) return 0;
-
-    const n = Math.min(window, liveDrive.recentSpeeds.length);
-    const xs = liveDrive.recentSpeeds.slice(-n);
-
-    return xs.reduce((a, b) => a + b, 0) / n;
-}
-
-// NEW: smooth warm-up penalty (no step-changes)
-function getWarmupMultiplier() {
-    // time and distance both matter; whichever is “less warmed up” dominates
-    const tMin = liveDrive.activeSeconds / 60;
-    const km = liveDrive.distanceKm;
-
-    // Decay curves (tune these constants if needed)
-    const timeFactor = Math.exp(-tMin / 6); // ~6 min time constant
-    const distFactor = Math.exp(-km / 4);   // ~4 km distance constant
-
-    // Up to +24% at the very start, smoothly decays toward 1.0
-    const penalty = 0.3 * Math.max(timeFactor, distFactor);
-    return 1 + penalty;
-}
-
-function getCruiseSmoothnessFactor(accel, speedStd) {
-    // accel: kph/s, speedStd: kph
-
-    // Normalise into 0–1 range
-    const accelScore = Math.max(0, 1 - Math.abs(accel) / 0.6);
-    const stdScore   = Math.max(0, 1 - speedStd / 1.2);
-
-    // Combined smoothness
-    return Math.min(1, accelScore * stdScore);
-}
-
-
-function updateLiveFromSpeed(speedKphRaw, deltaSeconds) {
-    if (deltaSeconds <= 0) return;
-
-    const prevDistance = liveDrive.distanceKm;
-
-    // Use smoothed speed for detection logic
-    const smoothSpeedKph = getSmoothedSpeedKph();
-
-    // ---- ACCELERATION (smoothed) ----
-    let acceleration = 0; // kph/s
-    if (liveDrive.prevSmoothSpeedKph !== null) {
-        acceleration = (smoothSpeedKph - liveDrive.prevSmoothSpeedKph) / deltaSeconds;
-        acceleration = Math.max(-5, Math.min(acceleration, 5));
-    }
-    liveDrive.prevSmoothSpeedKph = smoothSpeedKph;
-
-    // ---- DISTANCE ----
-    if (speedKphRaw >= 2) {
-        updateDistance(speedKphRaw, deltaSeconds);
-    }
-
-    if (obdConnected) return;
-
-    const deltaDistanceKm = liveDrive.distanceKm - prevDistance;
-    if (deltaDistanceKm <= 0) return;
-
-    // =========================================================
-    // STABILITY / LOW-LOAD DETECTION
-    // =========================================================
-
-    const speedStd = getSpeedStdKph(10);
-
-    const isStable =
-        speedStd < STABLE_SPEED_STD_KPH &&
-        Math.abs(acceleration) < STABLE_ACCEL_KPHPS;
-
-    const isLightLoadCruise =
-        smoothSpeedKph > LIGHTLOAD_MIN_SPEED_KPH &&
-        isStable &&
-        speedStd < 0.7 &&
-        Math.abs(acceleration) < 0.08;
-
-    const isOverrunLike =
-        smoothSpeedKph > OVERRUN_MIN_SPEED_KPH &&
-        (
-            acceleration < -0.35 ||
-            (isStable && speedStd < 0.4)
-        );
-
-    // ---- DOWNHILL CREDIT ACCUMULATION ----
-    if (isOverrunLike) {
-        liveDrive.downhillCreditKm += deltaDistanceKm;
-    }
-
-    const isCoasting =
-        smoothSpeedKph > 20 &&
-        acceleration < -0.5;
-
-    // =========================================================
-    // BASELINE (vehicle state, NOT driving style)
-    // =========================================================
-
-    let baseLPer100 = LITRES_PER_100KM;
-
-    // Warm-up affects baseline efficiency only
-    baseLPer100 *= getWarmupMultiplier();
-
-    // =========================================================
-    // BEHAVIOURAL MULTIPLIERS
-    // =========================================================
-
-    let fuelMultiplier = 1;
-
-    // Acceleration penalty
-    if (acceleration > 1.5) fuelMultiplier *= 1.35;
-    else if (acceleration > 0.5) fuelMultiplier *= 1.12;
-
-    // ---- Speed efficiency curve ----
-    let speedEfficiency = 1;
-
-    const PLATEAU_MIN_KPH = 55;
-    const PLATEAU_MAX_KPH = 75;
-
-    if (smoothSpeedKph < PLATEAU_MIN_KPH) {
-        const diff = PLATEAU_MIN_KPH - smoothSpeedKph;
-        speedEfficiency = 1 + (diff / PLATEAU_MIN_KPH) * SPEED_EFF_STRENGTH;
-    } else if (smoothSpeedKph > PLATEAU_MAX_KPH) {
-        const diff = smoothSpeedKph - PLATEAU_MAX_KPH;
-        speedEfficiency = 1 + (diff / OPTIMAL_SPEED_KPH) * SPEED_EFF_STRENGTH;
-    }
-
-    fuelMultiplier *= speedEfficiency;
-
-    // ---- Steady cruise bonus ----
-    const cruiseSmoothness = getCruiseSmoothnessFactor(acceleration, speedStd);
-
-    if (smoothSpeedKph >= 60 && smoothSpeedKph <= 105) {
-        const cruiseBonus =
-            1 - cruiseSmoothness * (1 - STEADY_CRUISE_MULT);
-        fuelMultiplier *= cruiseBonus;
-    }
-
-    // ---- Gentle flow ----
-    const isGentleFlow =
-        smoothSpeedKph >= 45 &&
-        smoothSpeedKph <= 80 &&
-        Math.abs(acceleration) < 0.35 &&
-        speedStd < 1.2;
-
-    if (isGentleFlow && cruiseSmoothness < 0.5) {
-        fuelMultiplier *= GENTLE_FLOW_MULT;
-    }
-
-    // ---- Coasting reduction ----
-    if (isCoasting && smoothSpeedKph > 10) {
-        fuelMultiplier *= COASTING_REDUCTION;
-    }
-
-    // ---- Urban penalty (recent context only) ----
-    let urbanMultiplier = 1;
-    const avgSpeedKphRecent = getRecentAverageSpeedShort(12);
-
-    const isRollingRural =
-        smoothSpeedKph > 40 &&
-        speedStd < 1.9 &&
-        Math.abs(acceleration) < 0.6;
-
-    if (
-        avgSpeedKphRecent < 28 &&
-        smoothSpeedKph < 38 &&
-        !isRollingRural &&
-        speedStd > 1.6
-    ) {
-        urbanMultiplier = 1.15;
-    }
-
-
-    fuelMultiplier *= urbanMultiplier;
-
-    // Cap runaway behaviour
-    fuelMultiplier = Math.min(fuelMultiplier, 2.0);
-
-    // =========================================================
-    // EFFECTIVE CONSUMPTION + LOW-LOAD CLAMPS
-    // =========================================================
-
-    let effectiveLPer100 = baseLPer100 * fuelMultiplier;
-
-    // Stable light-load cruise clamp
-    if (
-        isLightLoadCruise ||
-        (smoothSpeedKph > 45 && speedStd < 0.8 && Math.abs(acceleration) < 0.15)
-    ) {
-        effectiveLPer100 = Math.min(
-            effectiveLPer100,
-            MIN_L_PER_100KM_CRUISE
-        );
-    }
-
-    // Overrun / downhill clamp
-    if (isOverrunLike && acceleration <= 0) {
-        effectiveLPer100 = Math.min(
-            effectiveLPer100,
-            MIN_L_PER_100KM_OVERRUN
-        );
-    }
-
-    if (!Number.isFinite(effectiveLPer100) || effectiveLPer100 < 0) return;
-
-    // =========================================================
-    // DOWNHILL CREDIT PAYBACK
-    // =========================================================
-
-    if (!isOverrunLike && liveDrive.downhillCreditKm > 0 && !isLightLoadCruise) {
-        const paybackKm = Math.min(deltaDistanceKm, liveDrive.downhillCreditKm);
-
-        const paybackFuel =
-            (paybackKm / 100) *
-            LITRES_PER_100KM *
-            DOWNHILL_PAYBACK_MULT;
-
-        liveDrive.fuelUsedLitres += paybackFuel;
-        liveDrive.downhillCreditKm -= paybackKm;
-    }
-
-    // =========================================================
-    // FINAL FUEL USE
-    // =========================================================
-
-    liveDrive.fuelUsedLitres +=
-        (deltaDistanceKm / 100) * effectiveLPer100;
-}
-
-function getSmoothedSpeedKph() {
-    if (!liveDrive || liveDrive.recentSpeeds.length === 0) return 0;
-    const n = Math.min(SPEED_SMOOTH_WINDOW, liveDrive.recentSpeeds.length);
-    const slice = liveDrive.recentSpeeds.slice(-n);
-    return slice.reduce((a, b) => a + b, 0) / n;
-}
-
-/////////////////////////////////////////////////////////////////////////////////////
-/////////////////////////////////////////////////////////////////////////////////////
-
 
 ////////////////////////
 // Start/Stop/Pause button logic
@@ -1017,10 +757,19 @@ const startBtn = document.getElementById("top-bar-start-btn");
 const stopBtn = document.getElementById("stop-btn");
 const pauseBtn = document.getElementById("pause-btn");
 
-startBtn.addEventListener("click", () => {
-    enterDrivingMode();
-    startDrive();
-    startGPS();
+startBtn.addEventListener("click", async () => {
+    startBtn.disabled = true;
+    try {
+        // OBD is now required - try saved device, otherwise show the picker
+        if (!obdConnected) await connectOBD(false);
+        if (!obdConnected) return; // connectOBD already alerted the user
+
+        enterDrivingMode();
+        startDrive();
+        startGPS();
+    } finally {
+        startBtn.disabled = false;
+    }
 });
 stopBtn.addEventListener("click",async () => {
     stopGPS();
@@ -1036,6 +785,9 @@ pauseBtn.addEventListener("click", () => {
     if (appState.paused) {
         stopGPS();
     } else {
+        // Forget the pre-pause GPS timestamp, otherwise the first fix after
+        // resuming adds (pause length x current speed) of phantom distance
+        if (liveDrive) liveDrive.lastGpsTime = null;
         startGPS();
     }
 
@@ -1406,11 +1158,9 @@ fuelTypeBtn.addEventListener("click", async () => {
 
     //update OBD MAF constants
     if (newType === "B7") {
-        IDLE_LITRES_PER_HOUR = 0.5;
         OBD_AFR = 14.5;
         OBD_FUEL_DENSITY = 840;
     } else {
-        IDLE_LITRES_PER_HOUR = 0.8;
         OBD_AFR = 14.1;
         OBD_FUEL_DENSITY = 750;
     }
@@ -2022,28 +1772,6 @@ versionBtn.addEventListener("click", () => {
     if (!confirmed) return;
 });
 
-const editBtn = document.getElementById("edit-mpg-btn")
-editBtn.addEventListener("click", async () => {
-    const value = prompt(
-        "Please enter a new basline mpg (used when no OBD is connected)\n(Your cars mpg on a ~1hr long drive)\n\nCurrent Baseline: " + (await Preferences.get({ key: "baselineMPG" })).value + "mpg\n\nNote: This should be calibrated in comparison to your cars trip computer over multiple drives for the best results.",
-        ""
-    );
-
-    if (value === null) return; // user cancelled
-
-    const number = Number(value);
-
-    if (Number.isNaN(number) || number < 10) {
-        alert("Please enter a valid number > 10.");
-        return;
-    }
-
-    // Save the new baseline MPG to localStorage
-    Preferences.set({ key: "baselineMPG", value: number.toString() });
-    LITRES_PER_100KM = 282.481 / number;
-    await refreshPages();
-});
-
 const setHomeBtn = document.getElementById("set-profile-home-btn");
 setHomeBtn.addEventListener("click", async () => {
     const confirmed = confirm(
@@ -2096,13 +1824,8 @@ resetBtn.addEventListener("click", async () => {
 });
 
 async function updateProfileButtons() {
-    const carBtn = document.getElementById("edit-mpg-btn");
     const homeBtn = document.getElementById("set-profile-home-btn");
-
-    const hasMpg = !!(await Preferences.get({ key: "baselineMPG" })).value;
     const hasHome = !!(await Preferences.get({ key: "location" })).value;
-
-    setButtonState(carBtn, hasMpg);
     setButtonState(homeBtn, hasHome);
 }
 
