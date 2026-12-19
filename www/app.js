@@ -56,7 +56,6 @@ async function init() {
 
     //connectOBD(true);
 }
-init();
 
 ////////////////////////
 // Data Tracking Logic
@@ -194,8 +193,6 @@ async function stopDrive() {
         value: JSON.stringify(drives) 
     });
 
-    updateFuelRemaining(liveDrive.fuelUsedLitres);
-
     liveDrive = null;
 }
 
@@ -313,6 +310,7 @@ const BLE_NOTIFY_CHAR = '0000fff1-0000-1000-8000-00805f9b34fb';
 const BLE_WRITE_CHAR  = '0000fff2-0000-1000-8000-00805f9b34fb';
 
 let bleDeviceId = null;
+let obdListener = null;
 let obdConnected = false;
 let responseBuffer = '';
 let useDirectFuelRate = false;
@@ -410,7 +408,9 @@ async function connectOBD(silent = false) {
         });
 
         const listenerKey = `notification|${bleDeviceId}|${BLE_SERVICE}|${BLE_NOTIFY_CHAR}`;
-        await BLE.addListener(listenerKey, (result) => {
+        if (obdListener) await obdListener.remove();
+        responseBuffer = '';
+        obdListener = await BLE.addListener(listenerKey, (result) => {
         let chunk;
         if (typeof result.value === 'string') {
             const bytes = result.value.match(/.{1,2}/g)?.map(h => parseInt(h, 16)) ?? [];
@@ -432,8 +432,9 @@ async function connectOBD(silent = false) {
         await sendOBDAndWait('ATSP0');
         console.log("ELM327 init complete");
 
+        // One time calls
         await detectFuelRateSupport();
-        await syncFuelLevel();
+        await updateFuelDisplay();
 
         updateOBDStatus(true);
         startOBDPolling();
@@ -461,12 +462,14 @@ async function detectFuelRateSupport() {
 
 async function syncFuelLevel() {
     const response = await queryPID('2F');
+    //alert("Raw OBD output: " + response);
     const level = decodeFuelLevel(response);
     if (level === null) {
         console.log("Fuel level sync failed");
         return null;
     }
     console.log("Synced fuel level");
+    //alert("Decoded OBD output (%): " + level);
     return level;
 }
 
@@ -474,7 +477,11 @@ async function disconnectOBD() {
     const BLE = getBLE();
     if (!BLE || !bleDeviceId) return;
 
+    clearInterval(obdPollInterval);
+    obdPollInterval = null;
+    while (obdPolling) await delay(50);  
     stopOBDPolling();
+    await updateFuelDisplay();
 
     try {
         await BLE.stopNotifications({
@@ -485,6 +492,11 @@ async function disconnectOBD() {
         await BLE.disconnect({ deviceId: bleDeviceId });
     } catch (err) {
         console.warn("OBD disconnect error:", err);
+    }
+
+    if (obdListener) {
+        await obdListener.remove();
+        obdListener = null;
     }
 
     bleDeviceId = null;
@@ -579,7 +591,7 @@ function queryPID(pid) {
 // ---- PID decoders ----
 
 function decodeMAF(response) {
-    if (!response || response.length < 8) return null;
+    if (!response || !response.startsWith('4110') || response.length < 8) return null;
     const aa = parseInt(response.substring(4, 6), 16);
     const bb = parseInt(response.substring(6, 8), 16);
     if (isNaN(aa) || isNaN(bb)) return null;
@@ -595,7 +607,7 @@ function decodeSpeed(response) {
 
 function decodeFuelRate(response) {
     // PID 5E: engine fuel rate → (AA*256 + BB) / 20 L/hour
-    if (!response || response.length < 8) return null;
+    if (!response || !response.startsWith('415E') || response.length < 8) return null;
     const aa = parseInt(response.substring(4, 6), 16);
     const bb = parseInt(response.substring(6, 8), 16);
     if (isNaN(aa) || isNaN(bb)) return null;
@@ -604,7 +616,7 @@ function decodeFuelRate(response) {
 
 function decodeFuelLevel(response) {
     // PID 2F: fuel tank level → AA * 100 / 255 %
-    if (!response || response.length < 6) return null;
+    if (!response || !response.startsWith('412F') || response.length < 6) return null;
     const aa = parseInt(response.substring(4, 6), 16);
     if (isNaN(aa)) return null;
     return aa * 100 / 255; // %
@@ -616,6 +628,7 @@ let obdPollInterval = null;
 
 function startOBDPolling() {
     if (obdPollInterval) return;
+    lastOBDTime = Date.now();
     obdPollInterval = setInterval(pollOBD, 1000);
 }
 
@@ -667,7 +680,8 @@ async function pollOBD() {
         }
 
         const throttleRaw = await queryPID('11');
-        const throttlePct = throttleRaw ? parseInt(throttleRaw.substring(4, 6), 16) / 2.55 : null;
+        const throttleByte = throttleRaw?.startsWith('4111') ? parseInt(throttleRaw.substring(4, 6), 16) : NaN;
+        const throttlePct = isNaN(throttleByte) ? null : throttleByte / 2.55;
         lastThrottlePct = throttlePct;
         if (throttlePct !== null && throttlePct <= 15 && liveDrive.lastSpeedKph > 30) {
             fuelFlowLPerS = 0;
@@ -1535,17 +1549,20 @@ syncBtn.addEventListener("click", async () => {
 });
 
 async function updateFuelDisplay() {
-    let percent = await syncFuelLevel();
-    if (percent === null) percent = 50;
+    let percent = obdConnected ? await syncFuelLevel() : null;
+    if (percent === null) {
+        const saved = parseFloat((await Preferences.get({ key: "fuelRemaining" })).value);
+        percent = isNaN(saved) ? 100 : saved / 40 * 100;
+    }
 
-    const litres = percent / 100 * 44;
+    const litres = percent / 100 * 40;
     await Preferences.set({ key: "fuelRemaining", value: litres.toFixed(1) });
 
     const fuelBar = document.getElementById("fuel-estimation-value");
-    fuelBar.style.width = Math.min(percent, 100) + "%";
+    fuelBar.style.width = Math.min(percent + 20, 100) + "%";
 
     // Low fuel warnings
-    if (percent <= 25) {
+    if (percent <= 20) {
         fuelBar.className = "low-fuel";
     } else if (percent <= 50) {
         fuelBar.className = "med-fuel";
@@ -1730,8 +1747,6 @@ async function renderAllTrips() {
 
         deleteButton.onclick = () => {
             deleteDriveByStartTime(drive.startTime);
-            let fuelUsed = Number(drive.fuelUsedLitres) || 0;
-            addFuel(fuelUsed);
             wrapper.remove(); // ← remove wrapper not just cell
         };
 
@@ -2070,6 +2085,7 @@ resetBtn.addEventListener("click", async () => {
     if (!confirmed) return;
 
     await Preferences.clear();
+    await updateFuelDisplay();
     await init();
     await refreshPages();
 
@@ -2163,4 +2179,4 @@ function renderHomePage() {
 }
 
 updateFuelPrice();
-updateFuelDisplay();
+init();
