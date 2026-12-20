@@ -725,12 +725,6 @@ function updateOBDStatus(connected) {
 // ============================================================
 // Driving mode UI
 // ============================================================
-//
-// Refresh rates (from the sketch):
-//   speed            -> every GPS fix (updateSpeedUI, called from handlePositionUpdate)
-//   duration, mpg    -> every 1s
-//   distance, avg speed, fuel used, range -> every 10s
-//   FUTURE: revs (asap), gear + torque (1s), coolant + oil (10s), weather (1min)
 
 // Cached elements so we're not calling getElementById every second
 const dm = {};
@@ -758,6 +752,7 @@ function setText(el, text) {
 
 let drivingUIInterval = null;
 let drivingUITick = 0;
+const WEATHER_EVERY_S = 600;
 
 function startDrivingUI() {
     cacheDrivingUI();
@@ -783,7 +778,7 @@ function drivingUILoop() {
 
     updateUIEvery1s();
     if (drivingUITick % 10 === 0) updateUIEvery10s();
-    if (drivingUITick % 60 === 0) updateWeatherUI();
+    if (drivingUITick % WEATHER_EVERY_S === 0) updateWeatherUI();
 }
 
 // Clear the previous drive's numbers (and the placeholder values in the HTML)
@@ -801,6 +796,8 @@ function resetDrivingUI() {
     setText(dm.oil, "—");
     setText(dm.torque, "—");
     setRevBar(0);
+    setTempColour(dm.coolant, null, COOLANT_BANDS);
+    setTempColour(dm.oil, null, OIL_BANDS);
 }
 
 // ---------- every GPS fix ----------
@@ -829,9 +826,13 @@ function updateUIEvery10s() {
 
     if (obdLive.coolantC !== null) setText(dm.coolant, Math.round(obdLive.coolantC).toString());
     if (obdLive.oilC !== null) setText(dm.oil, Math.round(obdLive.oilC).toString());
+    setTempColour(dm.coolant, obdLive.coolantC, COOLANT_BANDS);
+    setTempColour(dm.oil, obdLive.oilC, OIL_BANDS);
 }
 
 // ---------- helpers ----------
+
+const FUEL_RESERVE_VAL_L = 8
 
 // 653 -> "10:53", 3725 -> "1:02:05"
 function formatDriveTime(totalSeconds) {
@@ -844,17 +845,40 @@ function formatDriveTime(totalSeconds) {
         : `${m}:${sec}`;
 }
 
+const COOLANT_BANDS = [60, 80, 110, 118];
+const OIL_BANDS     = [70, 90, 130, 140];
+const TEMP_CLASSES  = ["t-cold", "t-warm", "t-ok", "t-hot", "t-crit"];
+
+function setTempColour(valueEl, tempC, bands) {
+    const box = valueEl?.parentElement;
+    if (!box) return;
+
+    let cls = null;
+    if (tempC !== null) {
+        const [cold, warming, normal, hot] = bands;
+        if (tempC < cold)          cls = "t-cold";
+        else if (tempC < warming)  cls = "t-warm";
+        else if (tempC <= normal)  cls = "t-ok";
+        else if (tempC <= hot)     cls = "t-hot";
+        else                       cls = "t-crit";
+    }
+
+    box.classList.remove(...TEMP_CLASSES);
+    if (cls) box.classList.add(cls);
+}
+
+
 // Range = fuel left in the tank x this drive's mpg.
 // fuelLevelLitres is set by updateFuelDisplay() when the OBD connects.
 function getRangeText() {
     if (fuelLevelLitres === null) return "—";
     if (liveDrive.distanceKm < 2) return "—";   // mpg is meaningless in the first couple of km
 
-    const litresLeft = Math.max(0, fuelLevelLitres - liveDrive.fuelUsedLitres);
+    const litresLeft = Math.max(0, fuelLevelLitres + FUEL_RESERVE_VAL_L - liveDrive.fuelUsedLitres);
     const mpg = calculateMPG(liveDrive.distanceKm, liveDrive.fuelUsedLitres);
     if (!Number.isFinite(mpg) || mpg <= 0) return "—";
 
-    const milesPerLitre = mpg / 4.54609; // UK gallon
+    const milesPerLitre = mpg / 4.54609;
     return Math.round(litresLeft * milesPerLitre).toString();
 }
 
@@ -915,16 +939,13 @@ function decodeReferenceTorque(response) {
 }
 
 // ---- gear estimate ----
-// There's no standard gear PID. Estimate from rpm / speed and compare to
-// your car's ratios. Drive in each gear, note rpm / kph, and fill these in.
-// While the list is empty estimateGear() returns null and the gear box shows "—".
 const GEAR_RATIOS = [
-    // { gear: 1, rpmPerKph: 130 },
-    // { gear: 2, rpmPerKph: 75 },
-    // { gear: 3, rpmPerKph: 50 },
-    // { gear: 4, rpmPerKph: 38 },
-    // { gear: 5, rpmPerKph: 30 },
-    // { gear: 6, rpmPerKph: 25 },
+    { gear: 1, rpmPerKph: 106 },
+    { gear: 2, rpmPerKph: 57 },
+    { gear: 3, rpmPerKph: 36 },
+    { gear: 4, rpmPerKph: 28 },
+    { gear: 5, rpmPerKph: 24 },
+    { gear: 6, rpmPerKph: 20 },
 ];
 
 function estimateGear(rpm, speedKph) {
@@ -1009,17 +1030,17 @@ const pauseBtn = document.getElementById("pause-btn");
 startBtn.addEventListener("click", async () => {
     startBtn.disabled = true;
     try {
-        // OBD is now required - try saved device, otherwise show the picker
-        //if (!obdConnected) await connectOBD(false);
-        //if (!obdConnected) return; // connectOBD already alerted the user
+        // OBD is now required
+        if (!obdConnected){
+            alert("Please connect to OBD device")
+            return;
+        }
 
         enterDrivingMode();
         startDrive();
         startDrivingUI();
         startGPS();
 
-        // Stop disconnects the OBD, so reconnect to the saved scanner in the
-        // background. Silent: no picker or alert if it isn't there.
         if (!obdConnected) connectOBD(true);
     } finally {
         startBtn.disabled = false;
@@ -1548,6 +1569,9 @@ async function formatTime(i) {
 ////////////////////////
 // Fuel Panel
 ////////////////////////
+
+const FUEL_TANK_SIZE_L = 40
+
 const syncBtn = document.getElementById("sync-btn");
 
 syncBtn.addEventListener("click", async () => {
@@ -1563,15 +1587,16 @@ async function updateFuelDisplay() {
     let percent = obdConnected ? await syncFuelLevel() : null;
     if (percent === null) {
         const saved = parseFloat((await Preferences.get({ key: "fuelRemaining" })).value);
-        percent = isNaN(saved) ? 100 : saved / 40 * 100;
+        percent = isNaN(saved) ? 100 : saved / FUEL_TANK_SIZE_L * 100;
     }
 
-    const litres = percent / 100 * 40;
+    const litres = percent / 100 * FUEL_TANK_SIZE_L;
     fuelLevelLitres = litres;
     await Preferences.set({ key: "fuelRemaining", value: litres.toFixed(1) });
 
     const fuelBar = document.getElementById("fuel-estimation-value");
-    fuelBar.style.width = Math.min(percent + 20, 100) + "%";
+    let fuel_reserve_percent = FUEL_RESERVE_VAL_L / FUEL_TANK_SIZE_L * 100
+    fuelBar.style.width = Math.min(percent + fuel_reserve_percent, 100) + "%";
 
     // Low fuel warnings
     if (percent <= 20) {
@@ -2164,4 +2189,5 @@ function renderHomePage() {
 }
 
 updateFuelPrice();
+updateFuelDisplay();
 init();

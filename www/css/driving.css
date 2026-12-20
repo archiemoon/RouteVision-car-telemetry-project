@@ -58,9 +58,21 @@
     margin-bottom: 8px;             /* nudge side boxes up/down */
 }
 
+/* Temperature colours - applied to the whole side box (number + label) */
+.dm-side         { transition: color 0.5s; }
+.dm-side.t-cold  { color: #4da3ff; }   /* blue  */
+.dm-side.t-warm  { color: #fff41a; }   /* amber */
+.dm-side.t-ok    { color: #2ecc40; }   /* green */
+.dm-side.t-hot   { color: #ff9f1a; }   /* amber */
+.dm-side.t-crit  { color: #ff3b30; }   /* red   */
+
 .dm-side small {
     display: block;
     font-size: 0.75em;
+}
+
+.dm-side i {
+    color: white;
 }
 
 .dm-center {
