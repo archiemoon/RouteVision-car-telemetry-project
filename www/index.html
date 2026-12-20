@@ -173,25 +173,54 @@
         </div>     
     </div>
 
-    <!-- Driving Mode View -->
+    <!-- Driving Mode -->
     <div id="driving-mode" class="hidden">
-        <button id="stop-btn">Stop</button>
-        <button id="pause-btn">
-            <i class="fa-solid fa-pause"></i>
-        </button>
 
-        <div id="debug-header">
-            <div>Duration: <span id="dbg-time">0</span> s</div>
-            <div>Speed: <span id="dbg-speed">0</span> mph</div>
-            <div>Distance: <span id="dbg-distance">0</span> miles</div>
-            <div>Fuel: <span id="dbg-fuel">0</span> L</div>
-            <div>Avg Speed: <span id="dbg-avg-speed">0</span> mph</div>
-            <div>Efficiency: <span id="dbg-mpg">0</span> mpg</div>
-            <div>Dropouts: <span id="dbg-dropouts">0</span></div>
-            <div>Coasting: <span id="dbg-fuelcut">--</span></div>
-            <div>Throttle: <span id="dbg-throttle">0</span>%</div>
-            <!-- adjust throttle cutoff in app.js to reading when coasting-->
+        <!-- Row 1 -->
+        <div class="dm-top">
+            <div><i class="fa-solid fa-cloud"></i><span id="dm-weather">16</span>°</div>
+            <div><span id="dbg-time">10:53</span><span class="dm-unit">s</span></div>
         </div>
+
+        <!-- Row 2 -->
+        <div class="dm-gauges">
+            <div class="dm-side">
+                <i class="fa-solid fa-snowflake"></i>
+                <span id="dm-coolant">32</span>°<small></small>
+            </div>
+
+            <div class="dm-center">
+                <div class="dm-gear" id="dm-gear">5</div>
+                <div class="dm-speed" id="dbg-speed">56</div>
+                <div class="dm-revs" id="dm-revs">
+                    <span class="on"></span><span class="on"></span><span class="on"></span>
+                    <span class="on"></span><span></span><span></span>
+                    <span></span><span></span><span></span>
+                </div>
+            </div>
+
+            <div class="dm-side">
+                <i class="fa-solid fa-oil-can"></i>
+                <span id="dm-oil">41</span>°<small></small>
+            </div>
+        </div>
+
+        <!-- Row 3: order = left, right, left, right... -->
+        <div class="dm-stats">
+            <div class="dm-stat"><i class="fa-solid fa-route"></i><span><span id="dbg-distance">36.4</span><span class="dm-stat-unit">mi</span></span></div>
+            <div class="dm-stat"><i class="fa-solid fa-gauge-high"></i><span><span id="dbg-avg-speed">34.2</span><span class="dm-stat-unit">mph</span></span></div>
+            <div class="dm-stat"><i class="fa-solid fa-droplet"></i><span><span id="dbg-fuel">3.64</span><span class="dm-stat-unit">L</span></span></div>
+            <div class="dm-stat"><i class="fa-solid fa-arrows-left-right"></i><span><span id="dm-range">361</span><span class="dm-stat-unit">mi</span></span></div>
+            <div class="dm-stat"><i class="fa-solid fa-gears"></i><span><span id="dm-torque">110</span><span class="dm-stat-unit">Nm</span></span></div>
+            <div class="dm-stat"><i class="fa-solid fa-gas-pump"></i><span><span id="dbg-mpg">56.4</span><span class="dm-stat-unit">mpg</span></span></div>
+        </div>
+
+        <!-- Row 4 -->
+        <div class="dm-controls">
+            <button id="stop-btn">Stop</button>
+            <button id="pause-btn"><i class="fa-solid fa-pause"></i></button>
+        </div>
+
     </div>
 
 <script src="app.js"></script>

@@ -240,26 +240,7 @@ function handlePositionUpdate(position) {
         updateDistance(speedKph, deltaSeconds);
     }
 
-    // Debug UI
-    const dbgTime = document.getElementById("dbg-time");
-    const dbgSpeed = document.getElementById("dbg-speed");
-    const dbgDist = document.getElementById("dbg-distance");
-    const dbgFuel = document.getElementById("dbg-fuel");
-    const dbgAvg = document.getElementById("dbg-avg-speed");
-    const dbgMpg = document.getElementById("dbg-mpg");
-    const dbgDropouts = document.getElementById("dbg-dropouts");
-    const dbgFuelCut = document.getElementById("dbg-fuelcut");
-    const dbgThrottle = document.getElementById("dbg-throttle");
-
-    if (dbgTime) dbgTime.textContent = liveDrive.activeSeconds.toFixed(1);
-    if (dbgSpeed) dbgSpeed.textContent = (speedMps * 2.23694).toFixed(1);
-    if (dbgDist) dbgDist.textContent = (liveDrive.distanceKm * 0.621371).toFixed(1);
-    if (dbgFuel) dbgFuel.textContent = liveDrive.fuelUsedLitres.toFixed(3);
-    if (dbgAvg) dbgAvg.textContent = (getAverageSpeed() * 0.621371).toFixed(1);
-    if (dbgMpg) dbgMpg.textContent = calculateMPG(liveDrive.distanceKm, liveDrive.fuelUsedLitres).toFixed(1);
-    if (dbgDropouts) dbgDropouts.textContent = obdDropoutCount;
-    if (dbgFuelCut) dbgFuelCut.textContent = fuelCutActive ? "YES" : "NO";
-    if (dbgThrottle) dbgThrottle.textContent = lastThrottlePct !== null ? lastThrottlePct.toFixed(1) + "%" : "—";
+    
 }
 
 // ============================================================
@@ -761,8 +742,8 @@ startBtn.addEventListener("click", async () => {
     startBtn.disabled = true;
     try {
         // OBD is now required - try saved device, otherwise show the picker
-        if (!obdConnected) await connectOBD(false);
-        if (!obdConnected) return; // connectOBD already alerted the user
+        //if (!obdConnected) await connectOBD(false);
+        //if (!obdConnected) return; // connectOBD already alerted the user
 
         enterDrivingMode();
         startDrive();

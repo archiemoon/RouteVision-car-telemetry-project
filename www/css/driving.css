@@ -1,38 +1,175 @@
+/* ================= DRIVING MODE ================= */
+
 #driving-mode {
     position: fixed;
     inset: 0;
     z-index: 9999;
     background: black;
+    color: white;
+
+    /* 4 rows stacked top to bottom; rows stretch full width */
     display: flex;
     flex-direction: column;
-    gap: 20px;
 
-    align-items: center;
-    justify-content: center;
+    padding: calc(env(safe-area-inset-top) + 16px) 24px
+             calc(env(safe-area-inset-bottom) + 16px);
+    box-sizing: border-box;
+    overflow: hidden;
+    font-variant-numeric: tabular-nums; /* digits same width = no jitter */
 }
 
+/* Must come after #driving-mode so .hidden still wins */
 #driving-mode.hidden {
     display: none;
 }
 
+/* ---- Row 1: weather left, duration right ---- */
+.dm-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 35px;
+    font-weight: 400;
+}
+
+.dm-top i {
+    margin-right: 10px;
+}
+
+.dm-unit {
+    font-size: 0.4em;
+    font-weight: 600;
+    margin-left: 2px;
+}
+
+/* ---- Row 2: coolant | speed | oil ---- */
+.dm-gauges {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: end;               /* side boxes sit level with bottom of speed */
+    margin-top: 110px;
+}
+
+.dm-side {
+    text-align: center;
+    font-size: 28px;
+    font-weight: 500;
+    line-height: 1.1;
+    margin-bottom: 8px;             /* nudge side boxes up/down */
+}
+
+.dm-side small {
+    display: block;
+    font-size: 0.75em;
+}
+
+.dm-center {
+    text-align: center;
+}
+
+.dm-gear {
+    display: inline-block;
+    border: 2px solid white;
+    border-radius: 6px;
+    padding: 0 8px;
+    font-size: 25px;
+    font-weight: 350;
+}
+
+.dm-speed {
+    font-size: clamp(96px, 32vw, 160px);
+    font-weight: 500;
+    line-height: 1;
+}
+
+/* Rev bar: 9 segments, JS adds .on to light them */
+.dm-revs {
+    display: flex;
+    gap: 6px;
+    justify-content: center;
+    margin-top: 10px;
+}
+
+.dm-revs span {
+    width: 16px;
+    height: 6px;
+    border-radius: 3px;
+    opacity: 0.2;
+}
+
+.dm-revs span.on {
+    opacity: 1;
+}
+
+.dm-revs span:nth-child(-n+3)                 { background: #2ecc40; } /* green  */
+.dm-revs span:nth-child(n+4):nth-child(-n+6)  { background: #ff9f1a; } /* orange */
+.dm-revs span:nth-child(n+7)                  { background: #ff3b30; } /* red    */
+
+
+/* ---- Row 3: 6 stats in a 2 x 3 grid ---- */
+.dm-stats {
+    --stat-col-gap: 100px;   /* space between the two columns */
+    --stat-row-gap: 36px;   /* space between the three rows */
+
+    display: grid;
+    grid-template-columns: auto auto;   /* columns only as wide as their content */
+    justify-content: center;            /* centre the whole grid horizontally */
+    column-gap: var(--stat-col-gap);
+    row-gap: var(--stat-row-gap);
+
+    /* centre vertically in the space between the gauges and the buttons */
+    margin-top: auto;
+    margin-bottom: auto;
+}
+
+.dm-stat {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 30px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.dm-stat i {
+    width: 32px;
+    text-align: center;
+    font-size: 26px;
+}
+
+.dm-stat-unit {
+    font-size: 0.7em;
+    font-weight: 400;
+    margin-left: 3px;     /* small gap between number and unit */
+    opacity: 0.9;         /* optional: makes the unit a bit quieter */
+}
+
+/* ---- Row 4: controls pinned to the bottom ---- */
+.dm-controls {
+    margin-top: auto;               /* pushes this row to the bottom */
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+}
+
 #stop-btn {
-    font-size: 24px;
-    padding: 20px 40px;
-    border-radius: 50px;
-    background: #3232326f;
-    color: rgb(89, 89, 89);
-    border: 2px solid rgb(89, 89, 89);
+    width: 170px;
+    height: 70px;
+    border-radius: 35px;
+    border: 2px solid white;
+    background: none;
+    color: white;
+    font-size: 34px;
+    font-weight: 400;
 }
 
 #pause-btn {
-    font-size: 24px;
-    padding: 10px 20px;
-    border-radius: 50px;
-    background: #3232326f;
-    color: rgb(89, 89, 89);
-    border: 2px solid rgb(89, 89, 89);
-}
-
-#debug-header {
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    border: 2px solid white;
+    background: none;
     color: white;
+    font-size: 22px;
 }
