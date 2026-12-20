@@ -1723,7 +1723,7 @@ async function renderAllTrips() {
 
         // ---- more button ----
         const moreButton = document.createElement("button");
-        moreButton.className = "fa-solid fa-angle-down";
+        moreButton.className = "fa-solid fa-caret-down";
         moreButton.style.borderRadius = "50%";
         moreButton.style.backgroundColor = "var(--bg-panel)";
         moreButton.style.boxShadow = "0 0px 6px 1px var(--shadow)";
@@ -1745,8 +1745,8 @@ async function renderAllTrips() {
                 if (elevationCell) elevationCell.remove();
                 elevationCell = null;
                 expanded = false;
-                moreButton.classList.remove("fa-angle-up");
-                moreButton.classList.add("fa-angle-down");
+                moreButton.classList.remove("fa-caret-up");
+                moreButton.classList.add("fa-caret-down");
             } else {
                 elevationCell = document.createElement("div");
                 elevationCell.style.borderRadius = "15px";
@@ -1765,8 +1765,8 @@ async function renderAllTrips() {
 
                 wrapper.appendChild(elevationCell);
                 expanded = true;
-                moreButton.classList.remove("fa-angle-down");
-                moreButton.classList.add("fa-angle-up");
+                moreButton.classList.remove("fa-caret-down");
+                moreButton.classList.add("fa-caret-up");
             }   
         };
 
@@ -2053,7 +2053,7 @@ async function updateProfileStats() {
 const versionBtn = document.getElementById("release-version-btn")
 versionBtn.addEventListener("click", () => {
     const confirmed = confirm(
-        "Current Release Version: v1.3.2"
+        "Current Release Version: v2.0.0"
     );
 
     if (!confirmed) return;

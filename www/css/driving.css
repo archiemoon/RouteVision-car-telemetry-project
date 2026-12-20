@@ -69,6 +69,7 @@
 .dm-side small {
     display: block;
     font-size: 0.75em;
+    color: white;
 }
 
 .dm-side i {
