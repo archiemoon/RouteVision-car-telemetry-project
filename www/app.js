@@ -219,6 +219,7 @@ function handlePositionUpdate(position) {
 
     const speedKph = speedMps * 3.6;
     liveDrive.lastSpeedKph = speedKph;
+    updateSpeedUI(speedMps);
 
     const alt = position.coords.altitude;
     if (alt !== null && Number.isFinite(alt)) {
@@ -239,8 +240,6 @@ function handlePositionUpdate(position) {
     if (deltaSeconds > 0 && speedKph >= 2) {
         updateDistance(speedKph, deltaSeconds);
     }
-
-    
 }
 
 // ============================================================
@@ -314,7 +313,7 @@ async function connectOBD(silent = false) {
 
         if (!deviceId) {
             if (silent) {
-                console.log("OBD not available, using GPS model");
+                console.log("OBD scanner not found");
                 return;
             }
             const result = await BLE.requestDevice({ services: [BLE_SERVICE] });
@@ -368,6 +367,7 @@ async function connectOBD(silent = false) {
 
         // One time calls
         await detectFuelRateSupport();
+        referenceTorqueNm = decodeReferenceTorque(await queryPID('63'));
         await updateFuelDisplay();
 
         updateOBDStatus(true);
@@ -614,6 +614,8 @@ function stopOBDPolling() {
     obdDropoutCount = 0;
     obdPolling = false;
     useDirectFuelRate = false;
+    obdLive = { rpm: null, coolantC: null, oilC: null, torqueNm: null, gear: null };
+    obdPollCount = 0;
 }
 
 let lastOBDTime = null;
@@ -622,6 +624,7 @@ let obdDropoutCount = 0;
 let lastThrottlePct = null;
 let fuelCutActive = false;
 let lastKnownFuelFlowLPerS = null;
+let fuelLevelLitres = null;
 
 async function pollOBD() {
     if (!obdConnected || !liveDrive) return;
@@ -682,6 +685,26 @@ async function pollOBD() {
                 console.warn(`Poll gap too large: ${deltaSeconds.toFixed(1)}s — fuel dropped`);
             }
         }
+        obdPollCount++;
+
+        const rpm = decodeRPM(await queryPID('0C'));
+        if (rpm !== null) {
+            obdLive.rpm = rpm;
+            updateRevsUI(rpm);                        // "asap"
+            obdLive.gear = estimateGear(rpm, liveDrive.lastSpeedKph);
+        }
+
+        if (referenceTorqueNm !== null) {
+            const pct = decodeActualTorquePct(await queryPID('62'));
+            if (pct !== null) obdLive.torqueNm = Math.max(0, pct / 100 * referenceTorqueNm);
+        }
+
+        if (obdPollCount % 10 === 0) {                // temps change slowly
+            const c = decodeCoolantTemp(await queryPID('05'));
+            if (c !== null) obdLive.coolantC = c;
+            const o = decodeOilTemp(await queryPID('5C'));
+            if (o !== null) obdLive.oilC = o;
+        }
 
     } finally {
         obdPolling = false;
@@ -696,6 +719,251 @@ function updateOBDStatus(connected) {
 
     if (dot) {
         dot.classList.toggle("connected", connected);
+    }
+}
+
+// ============================================================
+// Driving mode UI
+// ============================================================
+//
+// Refresh rates (from the sketch):
+//   speed            -> every GPS fix (updateSpeedUI, called from handlePositionUpdate)
+//   duration, mpg    -> every 1s
+//   distance, avg speed, fuel used, range -> every 10s
+//   FUTURE: revs (asap), gear + torque (1s), coolant + oil (10s), weather (1min)
+
+// Cached elements so we're not calling getElementById every second
+const dm = {};
+
+function cacheDrivingUI() {
+    dm.time     = document.getElementById("dbg-time");
+    dm.speed    = document.getElementById("dbg-speed");
+    dm.distance = document.getElementById("dbg-distance");
+    dm.avgSpeed = document.getElementById("dbg-avg-speed");
+    dm.fuel     = document.getElementById("dbg-fuel");
+    dm.mpg      = document.getElementById("dbg-mpg");
+    dm.range    = document.getElementById("dm-range");
+    dm.weather  = document.getElementById("dm-weather");
+    dm.gear     = document.getElementById("dm-gear");
+    dm.revs     = document.querySelectorAll("#dm-revs span");
+    dm.coolant  = document.getElementById("dm-coolant");
+    dm.oil      = document.getElementById("dm-oil");
+    dm.torque   = document.getElementById("dm-torque");
+}
+
+// Only touch the DOM when the text actually changes
+function setText(el, text) {
+    if (el && el.textContent !== text) el.textContent = text;
+}
+
+let drivingUIInterval = null;
+let drivingUITick = 0;
+
+function startDrivingUI() {
+    cacheDrivingUI();
+    resetDrivingUI();
+    drivingUITick = 0;
+
+    updateUIEvery1s();
+    updateUIEvery10s();
+    updateWeatherUI();
+
+    if (drivingUIInterval) clearInterval(drivingUIInterval);
+    drivingUIInterval = setInterval(drivingUILoop, 1000);
+}
+
+function stopDrivingUI() {
+    clearInterval(drivingUIInterval);
+    drivingUIInterval = null;
+}
+
+function drivingUILoop() {
+    if (!liveDrive) return;
+    drivingUITick++;
+
+    updateUIEvery1s();
+    if (drivingUITick % 10 === 0) updateUIEvery10s();
+    if (drivingUITick % 60 === 0) updateWeatherUI();
+}
+
+// Clear the previous drive's numbers (and the placeholder values in the HTML)
+function resetDrivingUI() {
+    setText(dm.time, "0:00");
+    setText(dm.speed, "0");
+    setText(dm.distance, "0.0");
+    setText(dm.avgSpeed, "0.0");
+    setText(dm.fuel, "0.00");
+    setText(dm.mpg, "0.0");
+    setText(dm.range, "—");
+    setText(dm.weather, "—");
+    setText(dm.gear, "—");
+    setText(dm.coolant, "—");
+    setText(dm.oil, "—");
+    setText(dm.torque, "—");
+    setRevBar(0);
+}
+
+// ---------- every GPS fix ----------
+
+function updateSpeedUI(speedMps) {
+    setText(dm.speed, Math.round(speedMps * 2.23694).toString());
+}
+
+// ---------- every 1s ----------
+
+function updateUIEvery1s() {
+    setText(dm.time, formatDriveTime(liveDrive.activeSeconds));
+    setText(dm.mpg, calculateMPG(liveDrive.distanceKm, liveDrive.fuelUsedLitres).toFixed(1));
+
+    if (obdLive.gear !== null) setText(dm.gear, obdLive.gear.toString());
+    if (obdLive.torqueNm !== null) setText(dm.torque, Math.round(obdLive.torqueNm).toString());
+}
+
+// ---------- every 10s ----------
+
+function updateUIEvery10s() {
+    setText(dm.distance, (liveDrive.distanceKm * 0.621371).toFixed(1));
+    setText(dm.avgSpeed, (getAverageSpeed() * 0.621371).toFixed(1));
+    setText(dm.fuel, liveDrive.fuelUsedLitres.toFixed(2));
+    setText(dm.range, getRangeText());
+
+    if (obdLive.coolantC !== null) setText(dm.coolant, Math.round(obdLive.coolantC).toString());
+    if (obdLive.oilC !== null) setText(dm.oil, Math.round(obdLive.oilC).toString());
+}
+
+// ---------- helpers ----------
+
+// 653 -> "10:53", 3725 -> "1:02:05"
+function formatDriveTime(totalSeconds) {
+    const s = Math.floor(totalSeconds);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = (s % 60).toString().padStart(2, "0");
+    return h > 0
+        ? `${h}:${m.toString().padStart(2, "0")}:${sec}`
+        : `${m}:${sec}`;
+}
+
+// Range = fuel left in the tank x this drive's mpg.
+// fuelLevelLitres is set by updateFuelDisplay() when the OBD connects.
+function getRangeText() {
+    if (fuelLevelLitres === null) return "—";
+    if (liveDrive.distanceKm < 2) return "—";   // mpg is meaningless in the first couple of km
+
+    const litresLeft = Math.max(0, fuelLevelLitres - liveDrive.fuelUsedLitres);
+    const mpg = calculateMPG(liveDrive.distanceKm, liveDrive.fuelUsedLitres);
+    if (!Number.isFinite(mpg) || mpg <= 0) return "—";
+
+    const milesPerLitre = mpg / 4.54609; // UK gallon
+    return Math.round(litresLeft * milesPerLitre).toString();
+}
+
+// Light 0-9 segments of the rev bar
+function setRevBar(segmentsLit) {
+    if (!dm.revs) return;
+    dm.revs.forEach((seg, i) => seg.classList.toggle("on", i < segmentsLit));
+}
+
+
+let obdLive = {
+    rpm: null,
+    coolantC: null,
+    oilC: null,
+    torqueNm: null,
+    gear: null
+};
+let obdPollCount = 0;
+let referenceTorqueNm = null; // read once on connect (PID 63)
+
+// ---- decoders ----
+
+function decodeRPM(response) {
+    // PID 0C: (A*256 + B) / 4
+    if (!response || !response.startsWith('410C') || response.length < 8) return null;
+    const a = parseInt(response.substring(4, 6), 16);
+    const b = parseInt(response.substring(6, 8), 16);
+    return (isNaN(a) || isNaN(b)) ? null : (a * 256 + b) / 4;
+}
+
+function decodeCoolantTemp(response) {
+    // PID 05: A - 40 (°C)
+    if (!response || !response.startsWith('4105') || response.length < 6) return null;
+    const a = parseInt(response.substring(4, 6), 16);
+    return isNaN(a) ? null : a - 40;
+}
+
+function decodeOilTemp(response) {
+    // PID 5C: A - 40 (°C)  - many cars don't support this one
+    if (!response || !response.startsWith('415C') || response.length < 6) return null;
+    const a = parseInt(response.substring(4, 6), 16);
+    return isNaN(a) ? null : a - 40;
+}
+
+function decodeActualTorquePct(response) {
+    // PID 62: A - 125 (% of reference torque)
+    if (!response || !response.startsWith('4162') || response.length < 6) return null;
+    const a = parseInt(response.substring(4, 6), 16);
+    return isNaN(a) ? null : a - 125;
+}
+
+function decodeReferenceTorque(response) {
+    // PID 63: A*256 + B (Nm)
+    if (!response || !response.startsWith('4163') || response.length < 8) return null;
+    const a = parseInt(response.substring(4, 6), 16);
+    const b = parseInt(response.substring(6, 8), 16);
+    return (isNaN(a) || isNaN(b)) ? null : a * 256 + b;
+}
+
+// ---- gear estimate ----
+// There's no standard gear PID. Estimate from rpm / speed and compare to
+// your car's ratios. Drive in each gear, note rpm / kph, and fill these in.
+// While the list is empty estimateGear() returns null and the gear box shows "—".
+const GEAR_RATIOS = [
+    // { gear: 1, rpmPerKph: 130 },
+    // { gear: 2, rpmPerKph: 75 },
+    // { gear: 3, rpmPerKph: 50 },
+    // { gear: 4, rpmPerKph: 38 },
+    // { gear: 5, rpmPerKph: 30 },
+    // { gear: 6, rpmPerKph: 25 },
+];
+
+function estimateGear(rpm, speedKph) {
+    if (!rpm || speedKph < 5 || GEAR_RATIOS.length === 0) return null;
+    const ratio = rpm / speedKph;
+    let best = null, bestDiff = Infinity;
+    for (const g of GEAR_RATIOS) {
+        const diff = Math.abs(g.rpmPerKph - ratio);
+        if (diff < bestDiff) { bestDiff = diff; best = g.gear; }
+    }
+    return bestDiff / ratio < 0.15 ? best : null; // clutch in / between gears -> null
+}
+
+// ---- rev bar ----
+const REDLINE_RPM = 6500;
+
+function updateRevsUI(rpm) {
+    const lit = Math.round(Math.min(rpm / REDLINE_RPM, 1) * 9);
+    setRevBar(lit);
+}
+
+// ============================================================
+// weather (every 1 min)
+// ============================================================
+//
+// Open-Meteo is free and needs no API key.
+
+async function updateWeatherUI() {
+    try {
+        const pos = await new Promise((resolve, reject) =>
+            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 10000 })
+        );
+        const { latitude, longitude } = pos.coords;
+        const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,weather_code`;
+        const data = await (await fetch(url)).json();
+        setText(dm.weather, Math.round(data.current.temperature_2m).toString());
+        // data.current.weather_code -> swap the fa-cloud icon (0 = clear, 1-3 = cloud, 61+ = rain...)
+    } catch (err) {
+        console.warn("Weather fetch failed", err);
     }
 }
 
@@ -747,18 +1015,30 @@ startBtn.addEventListener("click", async () => {
 
         enterDrivingMode();
         startDrive();
+        startDrivingUI();
         startGPS();
+
+        // Stop disconnects the OBD, so reconnect to the saved scanner in the
+        // background. Silent: no picker or alert if it isn't there.
+        if (!obdConnected) connectOBD(true);
     } finally {
         startBtn.disabled = false;
     }
 });
-stopBtn.addEventListener("click",async () => {
-    stopGPS();
-    await disconnectOBD();
-    await stopDrive();
-    resetPauseIcon();
-    exitDrivingMode();
-    await refreshPages();
+stopBtn.addEventListener("click", async () => {
+    if (!liveDrive || stopBtn.disabled) return;
+    stopBtn.disabled = true;
+    try {
+        stopDrivingUI();
+        stopGPS();
+        await disconnectOBD();
+        await stopDrive();
+        resetPauseIcon();
+        exitDrivingMode();
+        await refreshPages();
+    } finally {
+        stopBtn.disabled = false;
+    }
 });
 pauseBtn.addEventListener("click", () => {
     appState.paused = !appState.paused;
@@ -1287,6 +1567,7 @@ async function updateFuelDisplay() {
     }
 
     const litres = percent / 100 * 40;
+    fuelLevelLitres = litres;
     await Preferences.set({ key: "fuelRemaining", value: litres.toFixed(1) });
 
     const fuelBar = document.getElementById("fuel-estimation-value");
