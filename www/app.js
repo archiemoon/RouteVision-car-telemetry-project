@@ -960,7 +960,7 @@ function estimateGear(rpm, speedKph) {
 }
 
 // ---- rev bar ----
-const REDLINE_RPM = 6500;
+const REDLINE_RPM = 3000;
 
 function updateRevsUI(rpm) {
     const lit = Math.round(Math.min(rpm / REDLINE_RPM, 1) * 9);
@@ -2053,7 +2053,7 @@ async function updateProfileStats() {
 const versionBtn = document.getElementById("release-version-btn")
 versionBtn.addEventListener("click", () => {
     const confirmed = confirm(
-        "Current Release Version: v2.0.0"
+        "Current Release Version: v2.0.1"
     );
 
     if (!confirmed) return;
